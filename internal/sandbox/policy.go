@@ -27,10 +27,10 @@ func ParseMode(s string) SandboxMode {
 
 // Policy holds workDir, shell policy, mode, and approval callback.
 type Policy struct {
-	Mode       SandboxMode
-	WorkDir    string
-	Shell      *ShellPolicy
-	Path       *PathPolicy
+	Mode        SandboxMode
+	WorkDir     string
+	Shell       *ShellPolicy
+	Path        *PathPolicy
 	ApproveFunc func(action string) bool
 }
 

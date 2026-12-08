@@ -180,6 +180,18 @@ func TestBuildObservation_Truncated(t *testing.T) {
 	}
 }
 
+// INC-004 regression: truncating observations by bytes corrupts UTF-8.
+func TestBuildObservation_TruncatedPreservesUTF8(t *testing.T) {
+	long := strings.Repeat("中文输出", 5000)
+	got := BuildObservation("read_file", true, long)
+	if !strings.Contains(got, "(output truncated)") {
+		t.Fatal("expected truncation marker")
+	}
+	if strings.ContainsRune(got, '\uFFFD') {
+		t.Error("truncated observation contains replacement char — UTF-8 was corrupted")
+	}
+}
+
 func TestBuildDebugPrompt_WithoutTestCode(t *testing.T) {
 	got := BuildDebugPrompt("code", "error", "")
 	if !strings.Contains(got, "## Code Repair Task") {
@@ -190,6 +202,31 @@ func TestBuildDebugPrompt_WithoutTestCode(t *testing.T) {
 	}
 	if strings.Contains(got, "Test Code") {
 		t.Error("should not contain Test Code when testCode is empty")
+	}
+}
+
+func TestBuildGuideContext_Empty(t *testing.T) {
+	if got := BuildGuideContext(""); got != "" {
+		t.Errorf("BuildGuideContext(empty) = %q, want empty", got)
+	}
+	if got := BuildGuideContext("   \n  "); got != "" {
+		t.Errorf("BuildGuideContext(whitespace) = %q, want empty", got)
+	}
+}
+
+func TestBuildGuideContext_Content(t *testing.T) {
+	got := BuildGuideContext("  # Map\n\nRead first.  ")
+	if !strings.Contains(got, "READ FIRST") {
+		t.Error("should instruct agent to read first")
+	}
+	if !strings.Contains(got, "# Map") {
+		t.Error("should contain guide content")
+	}
+	if !strings.Contains(got, "index") {
+		t.Error("should tell agent to follow index")
+	}
+	if strings.Contains(got, "# Map\n\nRead first.  ") {
+		t.Error("guide content should be trimmed")
 	}
 }
 

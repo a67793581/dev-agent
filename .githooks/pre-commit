@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Pre-commit gate: never let a change land that breaks the Harness.
+set -e
+echo "[harness] running verify before commit..."
+make verify

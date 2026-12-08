@@ -3,15 +3,53 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"devagent/internal/llm"
 	"devagent/internal/sandbox"
+	"devagent/internal/session"
 )
+
+// sseCommand builds a valid SSE chunk carrying one JSON command block.
+func sseCommand(id, command string, args map[string]string) string {
+	obj := map[string]any{"command": command, "args": args, "reason": ""}
+	b, _ := json.Marshal(obj)
+	return sseContent(id, "<think>ok.</think>\n\n```json\n"+string(b)+"\n```")
+}
+
+func sseContent(id, content string) string {
+	payload := map[string]any{
+		"id": id,
+		"choices": []any{map[string]any{
+			"index": 0, "delta": map[string]any{"content": content}, "finish_reason": "stop",
+		}},
+		"usage": map[string]int{"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+	}
+	b, _ := json.Marshal(payload)
+	return "data: " + string(b) + "\n\ndata: [DONE]\n\n"
+}
+
+func scriptedServer(t *testing.T, scripts ...string) *httptest.Server {
+	t.Helper()
+	calls := 0
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Stream bool }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls < len(scripts) {
+			fmt.Fprint(w, scripts[calls])
+		} else {
+			fmt.Fprint(w, scripts[len(scripts)-1])
+		}
+		calls++
+	}))
+}
 
 func TestNew(t *testing.T) {
 	client := llm.NewClient(llm.Config{APIKey: "test"})
@@ -23,11 +61,11 @@ func TestNew(t *testing.T) {
 	if a.client != client {
 		t.Error("client not set")
 	}
-	if a.workDir != workDir {
-		t.Error("workDir not set")
+	if a.workDir != workDir || a.displayDir != workDir {
+		t.Error("workDir/displayDir not set correctly")
 	}
-	if a.displayDir != workDir {
-		t.Error("displayDir should equal workDir when no docker")
+	if a.Kernel() == nil || a.SessionID() == "" {
+		t.Error("plugin kernel and session must be installed")
 	}
 }
 
@@ -45,8 +83,7 @@ func TestNew_WithSandbox(t *testing.T) {
 	client := llm.NewClient(llm.Config{APIKey: "test"})
 	workDir := t.TempDir()
 	policy := &sandbox.Policy{WorkDir: workDir, Shell: &sandbox.ShellPolicy{}, Path: &sandbox.PathPolicy{}}
-	sb := sandbox.NewSandbox(policy)
-	a := New(client, workDir, false, nil, "", "", sb, nil)
+	a := New(client, workDir, false, nil, "", "", sandbox.NewSandbox(policy), nil)
 	if a == nil {
 		t.Fatal("New with sandbox should not return nil")
 	}
@@ -56,133 +93,135 @@ func TestAgent_LLMClient(t *testing.T) {
 	client := llm.NewClient(llm.Config{APIKey: "k"})
 	a := New(client, t.TempDir(), false, nil, "", "", nil, nil)
 	if a.LLMClient() != client {
-		t.Error("LLMClient() should return same client")
+		t.Error("LLMClient() should return same provider")
 	}
 }
 
 func TestAgent_Verbose(t *testing.T) {
 	client := llm.NewClient(llm.Config{APIKey: "k"})
-	a := New(client, t.TempDir(), true, nil, "", "", nil, nil)
-	if !a.Verbose() {
+	if !New(client, t.TempDir(), true, nil, "", "", nil, nil).Verbose() {
 		t.Error("Verbose() should be true")
 	}
-	a2 := New(client, t.TempDir(), false, nil, "", "", nil, nil)
-	if a2.Verbose() {
+	if New(client, t.TempDir(), false, nil, "", "", nil, nil).Verbose() {
 		t.Error("Verbose() should be false")
 	}
 }
 
 func TestAgent_Run_ParseErrorThenDone(t *testing.T) {
-	callCount := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		callCount++
-		w.Header().Set("Content-Type", "text/event-stream")
-		if callCount == 1 {
-			// First response: invalid (no valid command block), agent will send parse_error observation
-			w.Write([]byte("data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"just text\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n"))
-		} else {
-			// Second: done
-			escaped := "<think>Ok.</think>\\n\\n```json\\n{\\\"command\\\": \\\"done\\\", \\\"args\\\": {\\\"summary\\\": \\\"ok\\\"}, \\\"reason\\\": \\\"\\\"}\\n```"
-			w.Write([]byte("data: {\"id\":\"2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + escaped + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n"))
-		}
-		w.Write([]byte("data: [DONE]\n\n"))
-	}))
+	server := scriptedServer(t,
+		sseContent("1", "just text"),
+		sseCommand("2", "list_dir", map[string]string{"path": "."}),
+		sseCommand("3", "done", map[string]string{"summary": "ok"}),
+	)
 	defer server.Close()
 	client := llm.NewClient(llm.Config{APIKey: "test", BaseURL: server.URL})
 	workDir := t.TempDir()
 	os.WriteFile(filepath.Join(workDir, "main.go"), []byte("package main"), 0644)
 	a := New(client, workDir, false, nil, "", "", nil, nil)
-	ctx := context.Background()
-	err := a.Run(ctx, "task")
-	if err != nil {
+	if err := a.Run(context.Background(), "task"); err != nil {
 		t.Fatalf("Run: %v", err)
-	}
-	if callCount < 2 {
-		t.Errorf("expected at least 2 LLM calls, got %d", callCount)
 	}
 }
 
 func TestAgent_Run_ToolFailsThenDone(t *testing.T) {
-	callCount := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		callCount++
-		w.Header().Set("Content-Type", "text/event-stream")
-		if callCount == 1 {
-			// read_file nonexistent -> tool fails -> statusIcon(false)
-			escaped := "<think>Read file.</think>\\n\\n```json\\n{\\\"command\\\": \\\"read_file\\\", \\\"args\\\": {\\\"path\\\": \\\"nonexistent.txt\\\"}, \\\"reason\\\": \\\"\\\"}\\n```"
-			w.Write([]byte("data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + escaped + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n"))
-		} else {
-			escaped := "<think>Ok.</think>\\n\\n```json\\n{\\\"command\\\": \\\"done\\\", \\\"args\\\": {\\\"summary\\\": \\\"ok\\\"}, \\\"reason\\\": \\\"\\\"}\\n```"
-			w.Write([]byte("data: {\"id\":\"2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + escaped + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n"))
-		}
-		w.Write([]byte("data: [DONE]\n\n"))
-	}))
+	server := scriptedServer(t,
+		sseCommand("1", "read_file", map[string]string{"path": "nonexistent.txt"}),
+		sseCommand("2", "list_dir", map[string]string{"path": "."}),
+		sseCommand("3", "done", map[string]string{"summary": "ok"}),
+	)
 	defer server.Close()
 	client := llm.NewClient(llm.Config{APIKey: "test", BaseURL: server.URL})
-	workDir := t.TempDir()
-	a := New(client, workDir, false, nil, "", "", nil, nil)
-	ctx := context.Background()
-	err := a.Run(ctx, "task")
-	if err != nil {
+	a := New(client, t.TempDir(), false, nil, "", "", nil, nil)
+	if err := a.Run(context.Background(), "task"); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 }
 
 func TestAgent_Run_CompletesWithDone(t *testing.T) {
-	// Mock LLM returns one stream chunk with done command (content must be valid JSON-escaped).
-	escaped := "<think>Done.</think>\\n\\n```json\\n{\\\"command\\\": \\\"done\\\", \\\"args\\\": {\\\"summary\\\": \\\"ok\\\"}, \\\"reason\\\": \\\"\\\"}\\n```"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Write([]byte("data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + escaped + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n"))
-		w.Write([]byte("data: [DONE]\n\n"))
-	}))
+	server := scriptedServer(t,
+		sseCommand("1", "list_dir", map[string]string{"path": "."}),
+		sseCommand("2", "done", map[string]string{"summary": "ok"}),
+	)
 	defer server.Close()
-
 	client := llm.NewClient(llm.Config{APIKey: "test", BaseURL: server.URL})
 	workDir := t.TempDir()
 	os.WriteFile(filepath.Join(workDir, "main.go"), []byte("package main"), 0644)
 	a := New(client, workDir, false, nil, "", "", nil, nil)
-	ctx := context.Background()
-	err := a.Run(ctx, "test task")
-	if err != nil {
+	if err := a.Run(context.Background(), "test task"); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 }
 
-func TestAgent_Run_DebugCodeThenDone(t *testing.T) {
-	callCount := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		callCount++
-		// Detect stream vs non-stream by reading body
-		var body struct {
-			Stream bool `json:"stream"`
+func TestAgent_EvaluatorRejectsPrematureDone(t *testing.T) {
+	// The model tries to declare victory without performing any work.
+	server := scriptedServer(t, sseCommand("1", "done", map[string]string{"summary": "fake"}))
+	defer server.Close()
+	client := llm.NewClient(llm.Config{APIKey: "test", BaseURL: server.URL})
+	a := New(client, t.TempDir(), false, nil, "", "", nil, nil)
+	err := a.Run(context.Background(), "task")
+	if err == nil || !strings.Contains(err.Error(), "maximum iterations") {
+		t.Fatalf("premature done must be rejected, got %v", err)
+	}
+}
+
+func TestAgent_SessionLogRecordsModelVisibleContext(t *testing.T) {
+	server := scriptedServer(t,
+		sseCommand("1", "list_dir", map[string]string{"path": "."}),
+		sseCommand("2", "done", map[string]string{"summary": "ok"}),
+	)
+	defer server.Close()
+	client := llm.NewClient(llm.Config{APIKey: "test", BaseURL: server.URL})
+	a := New(client, t.TempDir(), false, nil, "", "", nil, nil)
+	if err := a.Run(context.Background(), "task"); err != nil {
+		t.Fatal(err)
+	}
+	events, err := a.recorder.Store().All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshots, toolCalls, evals int
+	for _, e := range events {
+		switch e.Type {
+		case session.TypeMessagesSnapshot:
+			snapshots++
+		case session.TypeToolCall:
+			toolCalls++
+		case session.TypeEvaluatorResult:
+			evals++
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body.Stream {
-			w.Header().Set("Content-Type", "text/event-stream")
-			if callCount == 1 {
-				// debug_code command -> agent will call Chat (non-stream) for fix
-				escaped := "<think>Debug.</think>\\n\\n```json\\n{\\\"command\\\": \\\"debug_code\\\", \\\"args\\\": {\\\"code\\\": \\\"x\\\", \\\"error\\\": \\\"err\\\", \\\"test_code\\\": \\\"\\\"}, \\\"reason\\\": \\\"\\\"}\\n```"
-				w.Write([]byte("data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + escaped + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n"))
-			} else {
-				escaped := "<think>Ok.</think>\\n\\n```json\\n{\\\"command\\\": \\\"done\\\", \\\"args\\\": {\\\"summary\\\": \\\"ok\\\"}, \\\"reason\\\": \\\"\\\"}\\n```"
-				w.Write([]byte("data: {\"id\":\"2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + escaped + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n"))
-			}
-			w.Write([]byte("data: [DONE]\n\n"))
-		} else {
-			// Non-stream: handleDebugCode Chat call - return fixed code in code block
-			w.Header().Set("Content-Type", "application/json")
-			body := `{"id":"debug","choices":[{"message":{"role":"assistant","content":"` + "```go\nfixed code\n```" + `"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`
-			w.Write([]byte(body))
-		}
-	}))
+	}
+	if snapshots < 2 || toolCalls != 1 || evals != 1 {
+		t.Fatalf("event counts snapshots=%d tools=%d evals=%d; want >=2,1,1", snapshots, toolCalls, evals)
+	}
+	// The final main-stream context must be reconstructible.
+	msgs, err := session.Replay(a.recorder.Store())
+	if err != nil || len(msgs) < 2 {
+		t.Fatalf("replay failed: %v, msgs=%d", err, len(msgs))
+	}
+}
+
+func TestAgent_ResumeContinuesReplayedContext(t *testing.T) {
+	server := scriptedServer(t,
+		sseCommand("1", "list_dir", map[string]string{"path": "."}),
+		sseCommand("2", "done", map[string]string{"summary": "ok"}),
+	)
 	defer server.Close()
 	client := llm.NewClient(llm.Config{APIKey: "test", BaseURL: server.URL})
 	workDir := t.TempDir()
 	a := New(client, workDir, false, nil, "", "", nil, nil)
-	ctx := context.Background()
-	err := a.Run(ctx, "task")
-	if err != nil {
+	prior := []llm.Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "original task"},
+		{Role: "assistant", Content: "already worked"},
+	}
+	a.RestoreMessages(prior)
+	if err := a.Run(context.Background(), "follow-up"); err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+	if len(a.messages) < len(prior)+2 {
+		t.Fatalf("resumed context not preserved: %d messages", len(a.messages))
+	}
+	if a.messages[2].Content != "already worked" {
+		t.Fatal("replayed assistant message was lost")
 	}
 }

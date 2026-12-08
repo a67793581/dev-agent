@@ -12,10 +12,10 @@ import (
 )
 
 const (
-	defaultImage   = "ubuntu:22.04"
-	defaultNetwork = "host"
-	defaultMemory  = "512m"
-	defaultCPUs    = "2"
+	defaultImage    = "ubuntu:22.04"
+	defaultNetwork  = "host"
+	defaultMemory   = "512m"
+	defaultCPUs     = "2"
 	containerPrefix = "devagent-"
 )
 

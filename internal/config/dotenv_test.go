@@ -49,3 +49,45 @@ func TestLoadEnv_LoadError(t *testing.T) {
 		t.Fatal("LoadEnv(directory) should error")
 	}
 }
+
+// -check-config reports which files were loaded, so LoadEnvFiles must surface
+// the real paths rather than hiding them behind a boolean.
+func TestLoadEnvFiles_ReturnsLoadedPaths(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "custom.env")
+	if err := os.WriteFile(envPath, []byte("TEST_KEY_FILES=value\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	files, err := LoadEnvFiles(envPath)
+	if err != nil {
+		t.Fatalf("LoadEnvFiles: %v", err)
+	}
+	if len(files) == 0 || files[0] != envPath {
+		t.Fatalf("files = %v, want first element %q", files, envPath)
+	}
+	if v := os.Getenv("TEST_KEY_FILES"); v != "value" {
+		t.Errorf("TEST_KEY_FILES = %q, want value", v)
+	}
+	os.Unsetenv("TEST_KEY_FILES")
+}
+
+func TestLoadEnvFiles_NothingFoundIsNotAnError(t *testing.T) {
+	empty := t.TempDir()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(empty); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(wd) }()
+	t.Setenv("HOME", empty)
+
+	files, err := LoadEnvFiles("")
+	if err != nil {
+		t.Fatalf("LoadEnvFiles(\"\") error = %v", err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("files = %v, want none", files)
+	}
+}

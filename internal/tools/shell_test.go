@@ -74,6 +74,43 @@ func TestGrepTool_Execute_Success(t *testing.T) {
 	}
 }
 
+// INC-002 regression: a malicious grep pattern must not escape into the shell.
+func TestGrepTool_Execute_PatternCannotInjectShell(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "PWNED")
+	pattern := "x'; touch '" + marker + "'; echo '"
+	tool := &GrepTool{workDir: dir}
+	tool.Execute(map[string]string{"pattern": pattern, "path": "."})
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("shell injection via grep pattern created a file — pattern was not escaped")
+	}
+}
+
+// INC-002 regression: a malicious grep path must not escape into the shell.
+func TestGrepTool_Execute_PathCannotInjectShell(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "PWNED_PATH")
+	path := ".'; touch '" + marker + "'; echo '"
+	tool := &GrepTool{workDir: dir}
+	tool.Execute(map[string]string{"pattern": "needle", "path": path})
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("shell injection via grep path created a file — path was not escaped")
+	}
+}
+
+// INC-004 regression: truncating shell output by bytes must not corrupt UTF-8.
+func TestTruncateOutput_PreservesUTF8(t *testing.T) {
+	// 5000 CJK chars = 15000 bytes, over the 16000-byte cap when combined.
+	s := strings.Repeat("命令行", 2000) // 6000 chars, 18000 bytes
+	out := truncateOutput(s)
+	if !strings.Contains(out, "(output truncated)") {
+		t.Fatal("expected truncation marker")
+	}
+	if strings.ContainsRune(out, '\uFFFD') {
+		t.Error("truncated output contains replacement char — UTF-8 was corrupted")
+	}
+}
+
 func TestShellTool_ExecuteDirect_LongOutputTruncated(t *testing.T) {
 	dir := t.TempDir()
 	tool := &ShellTool{workDir: dir}

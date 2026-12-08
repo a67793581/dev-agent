@@ -42,6 +42,22 @@ func TestValidatePath_EscapeRejected(t *testing.T) {
 	}
 }
 
+// INC-003 regression: a symlink inside workDir pointing to an external
+// (non-denied) directory must not allow path escape.
+func TestValidatePath_SymlinkEscapeRejected(t *testing.T) {
+	workDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	link := filepath.Join(workDir, "escape-link")
+	if err := os.Symlink(outsideDir, link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	if err := ValidatePath(workDir, "escape-link/secret.txt", nil); err == nil {
+		t.Fatal("symlink pointing outside workDir should be rejected, but ValidatePath allowed it")
+	}
+}
+
 func TestValidatePath_WithPathPolicyDeny(t *testing.T) {
 	workDir := t.TempDir()
 	policy := &PathPolicy{
@@ -360,7 +376,7 @@ func TestSandbox_Check_ShellRiskMediumStrict(t *testing.T) {
 			BlockPatterns:   DefaultShellBlockPatterns(),
 			ApprovePatterns: DefaultShellApprovePatterns(),
 		},
-		Path:       &PathPolicy{},
+		Path:        &PathPolicy{},
 		ApproveFunc: func(action string) bool { return true },
 	}
 	sb := NewSandbox(policy)
@@ -382,7 +398,7 @@ func TestSandbox_Check_ShellLongCommandTruncateForPrompt(t *testing.T) {
 			BlockPatterns:   DefaultShellBlockPatterns(),
 			ApprovePatterns: DefaultShellApprovePatterns(),
 		},
-		Path:       &PathPolicy{},
+		Path:        &PathPolicy{},
 		ApproveFunc: func(action string) bool { return false },
 	}
 	sb := NewSandbox(policy)

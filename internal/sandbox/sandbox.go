@@ -87,10 +87,10 @@ func NewSandboxFromConfig(workDir string, cfg *Config, cliMode string, approveFu
 	}
 
 	policy := &Policy{
-		Mode:       mode,
-		WorkDir:    workDir,
-		Shell:      shellPolicy,
-		Path:       pathPolicy,
+		Mode:        mode,
+		WorkDir:     workDir,
+		Shell:       shellPolicy,
+		Path:        pathPolicy,
 		ApproveFunc: approveFunc,
 	}
 	return NewSandbox(policy)

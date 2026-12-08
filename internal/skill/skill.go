@@ -13,9 +13,9 @@ import (
 type Skill struct {
 	Name        string
 	Description string
-	Dir         string   // directory containing SKILL.md
-	Body        string   // markdown body (loaded on demand)
-	path        string   // full path to SKILL.md
+	Dir         string // directory containing SKILL.md
+	Body        string // markdown body (loaded on demand)
+	path        string // full path to SKILL.md
 }
 
 type frontmatter struct {

@@ -133,6 +133,16 @@ Project path: %s
 `, projectPath, fileTree)
 }
 
+// BuildGuideContext formats the project entry map (AGENTS.md) so the agent reads
+// the map and its index before exploring the codebase. Returns empty when absent.
+func BuildGuideContext(guide string) string {
+	guide = strings.TrimSpace(guide)
+	if guide == "" {
+		return ""
+	}
+	return fmt.Sprintf("## Project Guide (READ FIRST — AGENTS.md)\n\nThis is the project entry map. Follow its index to locate files instead of scanning the whole repository.\n\n%s\n", guide)
+}
+
 func BuildUserTask(task string) string {
 	return fmt.Sprintf("## User Task\n\n%s", task)
 }
@@ -145,11 +155,43 @@ func BuildObservation(cmdName string, success bool, output string) string {
 
 	const maxOutput = 8000
 	if len(output) > maxOutput {
-		half := maxOutput / 2
-		output = output[:half] + "\n\n... (output truncated) ...\n\n" + output[len(output)-half:]
+		runes := []rune(output)
+		marker := "\n\n... (output truncated) ...\n\n"
+		budget := (maxOutput - len(marker)) / 2
+		output = runesHeadWithinBytes(runes, budget) + marker + runesTailWithinBytes(runes, budget)
 	}
 
 	return fmt.Sprintf("[Command: %s | Status: %s]\n\n%s", cmdName, status, output)
+}
+
+// runesHeadWithinBytes / runesTailWithinBytes keep a byte budget while cutting
+// only on rune boundaries (INC-004).
+func runesHeadWithinBytes(rs []rune, limit int) string {
+	var b strings.Builder
+	for _, r := range rs {
+		n := len(string(r))
+		if b.Len()+n > limit {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func runesTailWithinBytes(rs []rune, limit int) string {
+	var b strings.Builder
+	for i := len(rs) - 1; i >= 0; i-- {
+		n := len(string(rs[i]))
+		if b.Len()+n > limit {
+			break
+		}
+		b.WriteRune(rs[i])
+	}
+	out := []rune(b.String())
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return string(out)
 }
 
 func BuildDebugPrompt(code, errorMsg, testCode string) string {

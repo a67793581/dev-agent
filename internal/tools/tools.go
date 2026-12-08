@@ -19,9 +19,9 @@ type Tool interface {
 
 // Registry manages tools and applies sandbox + path translation before execution.
 type Registry struct {
-	tools           map[string]Tool
-	sandbox         *sandbox.Sandbox
-	hostWorkDir     string
+	tools            map[string]Tool
+	checker          sandbox.Checker
+	hostWorkDir      string
 	containerWorkDir string // "/workspace" when Docker is active, empty otherwise
 }
 
@@ -31,8 +31,15 @@ func NewRegistry() *Registry {
 	}
 }
 
+// SetSandbox keeps backward compatibility for callers holding a concrete Sandbox.
 func (r *Registry) SetSandbox(sb *sandbox.Sandbox) {
-	r.sandbox = sb
+	r.checker = sb
+}
+
+// SetChecker accepts any sandbox backend (Sandbox, LocalDriver, DockerDriver,
+// or a custom plugin) so the registry does not depend on a concrete type.
+func (r *Registry) SetChecker(c sandbox.Checker) {
+	r.checker = c
 }
 
 // SetContainerPath enables container-to-host path translation for file tools.
@@ -68,8 +75,8 @@ func (r *Registry) Execute(name string, args map[string]string) Result {
 		r.translatePaths(name, args)
 	}
 
-	if r.sandbox != nil {
-		result := r.sandbox.Check(name, args)
+	if r.checker != nil {
+		result := r.checker.Check(name, args)
 		if !result.Allow {
 			var out string
 			if result.DenyErr != nil {
